@@ -30,3 +30,11 @@ python fetch_dashboard.py --show   # ブラウザを表示して実行
 ```
 
 WebClassのダッシュボードのCSVが `output/latest.csv` に上書き保存されます。
+
+## テスト
+
+```powershell
+python -m unittest discover tests
+```
+
+テストには `tests/fixtures/` のダミーのCSVだけを使います。

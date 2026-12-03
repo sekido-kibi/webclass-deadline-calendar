@@ -6,24 +6,14 @@
 """
 
 import argparse
-import csv
 import os
 import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from assignments import read_assignments
 from webclass import LoginError, download_csv
-
-# CSVの1〜6行目は作成日などの情報と空行、7行目が列名
-HEADER_LINES = 7
-
-
-def count_rows(path: Path) -> int:
-    """CSVの教材データの行数を数える（中身は表示しない）。"""
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.reader(f))
-    return sum(1 for row in rows[HEADER_LINES:] if any(cell.strip() for cell in row))
 
 
 def main() -> None:
@@ -44,7 +34,9 @@ def main() -> None:
         print(e)
         sys.exit(1)
 
-    print(f"保存しました：{path}（教材 {count_rows(path)} 件）")
+    assignments = read_assignments(path)
+    not_submitted = sum(not a.submitted for a in assignments)
+    print(f"保存しました：{path}（締め切りのある教材 {len(assignments)} 件、うち未提出 {not_submitted} 件）")
 
 
 if __name__ == "__main__":
