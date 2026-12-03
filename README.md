@@ -21,3 +21,12 @@
 ### 4. Googleカレンダーの準備をする
 
 ### 5. タスクスケジューラに登録する
+
+## 試作：CSVだけを取得する
+
+```powershell
+python fetch_dashboard.py          # ブラウザを表示せずに実行
+python fetch_dashboard.py --show   # ブラウザを表示して実行
+```
+
+WebClassのダッシュボードのCSVが `output/latest.csv` に上書き保存されます。
