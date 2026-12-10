@@ -49,6 +49,16 @@ python setup_calendar.py
 
 ### 5. タスクスケジューラに登録する
 
+## 実行する
+
+```powershell
+python main.py                          # ポータルにログインしてCSVを取得し、カレンダーに同期する
+python main.py --show                   # ブラウザを表示して実行する
+python main.py --csv output/latest.csv  # 開発用：ログインせず、保存済みのCSVから同期する
+```
+
+最後に「新規・更新・変化なし」などの件数が表示されます。大学のサイトへのアクセスは1日1回に限るため、動作確認を繰り返すときは `--csv` を使います。
+
 ## 試作：CSVだけを取得する
 
 ```powershell

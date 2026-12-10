@@ -1,9 +1,7 @@
-"""Googleカレンダーへの接続と、専用カレンダーの操作。
+"""Googleカレンダーへの接続と、専用カレンダーへの課題の同期。"""
 
-Issue #4 では接続（許可の手続き）と専用カレンダーの作成までを置く。
-予定の同期（新規登録・更新）は Issue #5 でこのファイルに追加する。
-"""
-
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from google.auth.transport.requests import Request
@@ -65,3 +63,125 @@ def create_calendar(service, name: str = CALENDAR_NAME) -> str:
     """専用カレンダーを作り、そのIDを返す。"""
     calendar = service.calendars().insert(body={"summary": name, "timeZone": TIME_ZONE}).execute()
     return calendar["id"]
+
+
+# ---- 課題の同期 ----
+
+# 予定の非公開の追加情報（extendedProperties.private）に識別キーを入れるときの項目名
+KEY_PROPERTY = "webclassKey"
+REMINDER_MINUTES = 60
+DISPLAY_FORMAT = "%Y-%m-%d %H:%M"
+
+
+@dataclass
+class SyncResult:
+    """同期の結果の件数。"""
+
+    created: int = 0          # 新しく登録した
+    updated: int = 0          # 時刻・通知を更新した
+    unchanged: int = 0        # 変化なし（最終確認日時だけ更新）
+    skipped_past: int = 0     # 締め切りが過ぎているので何もしない
+    skipped_deleted: int = 0  # 手で消された提出済みの課題なので作り直さない
+
+
+def sync(service, calendar_id: str, assignments, now: datetime) -> SyncResult:
+    """課題の一覧を専用カレンダーに反映する（計画書「3. カレンダーとの同期」の表のとおり）。
+
+    何回実行しても結果が同じになる。WebClassから消えた課題の予定には触れない。
+    """
+    active, cancelled = _load_registered(service, calendar_id)
+    result = SyncResult()
+
+    for a in assignments:
+        if a.deadline < now:
+            result.skipped_past += 1
+            continue
+
+        event = active.get(a.key)
+        if event is None:
+            if a.submitted and a.key in cancelled:
+                # 手で消された提出済みの課題は作り直さない（未提出なら見落とし防止のため作り直す）
+                result.skipped_deleted += 1
+                continue
+            service.events().insert(calendarId=calendar_id, body=_event_body(a, now)).execute()
+            result.created += 1
+            continue
+
+        patch = {"description": _description(a, now)}
+        if _event_start(event) != a.deadline:
+            patch["start"] = patch["end"] = _event_time(a.deadline)
+        if _reminder_overrides(event) != _desired_overrides(a):
+            patch["reminders"] = _reminders(a)
+        service.events().patch(calendarId=calendar_id, eventId=event["id"], body=patch).execute()
+        if len(patch) > 1:
+            result.updated += 1
+        else:
+            result.unchanged += 1
+
+    return result
+
+
+def _load_registered(service, calendar_id: str) -> tuple[dict, set]:
+    """登録済みの予定を、識別キー → 予定 の対応表にする。
+
+    手で消された予定（status が cancelled）は、キーだけを別に集める。
+    """
+    active: dict[str, dict] = {}
+    cancelled: set[str] = set()
+    page_token = None
+    while True:
+        response = service.events().list(
+            calendarId=calendar_id, showDeleted=True, maxResults=2500, pageToken=page_token
+        ).execute()
+        for event in response.get("items", []):
+            key = event.get("extendedProperties", {}).get("private", {}).get(KEY_PROPERTY)
+            if key is None:
+                continue  # このプログラムが作った課題の予定ではない
+            if event.get("status") == "cancelled":
+                cancelled.add(key)
+            else:
+                active[key] = event
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return active, cancelled
+
+
+def _event_body(a, now: datetime) -> dict:
+    time = _event_time(a.deadline)
+    return {
+        "summary": f"{a.course} 課題",
+        "description": _description(a, now),
+        "start": time,
+        "end": time,  # 長さ0分（締め切り時刻ちょうど）
+        "reminders": _reminders(a),
+        "extendedProperties": {"private": {KEY_PROPERTY: a.key}},
+    }
+
+
+def _description(a, now: datetime) -> str:
+    return (
+        f"教材：{a.title}\n"
+        f"締め切り：{a.deadline:{DISPLAY_FORMAT}}\n"
+        f"最終確認：{now:{DISPLAY_FORMAT}}"
+    )
+
+
+def _event_time(dt: datetime) -> dict:
+    return {"dateTime": dt.isoformat(), "timeZone": TIME_ZONE}
+
+
+def _desired_overrides(a) -> list[dict]:
+    """未提出なら1時間前の通知、提出済みなら通知なし。"""
+    return [] if a.submitted else [{"method": "popup", "minutes": REMINDER_MINUTES}]
+
+
+def _reminders(a) -> dict:
+    return {"useDefault": False, "overrides": _desired_overrides(a)}
+
+
+def _reminder_overrides(event: dict) -> list[dict]:
+    return event.get("reminders", {}).get("overrides", [])
+
+
+def _event_start(event: dict) -> datetime:
+    return datetime.fromisoformat(event["start"]["dateTime"])
