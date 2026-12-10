@@ -1,9 +1,10 @@
 """Googleカレンダーへの接続と、専用カレンダーへの課題の同期。"""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -21,15 +22,21 @@ CALENDAR_NAME = "WebClass課題"
 TIME_ZONE = "Asia/Tokyo"
 
 
+class AuthError(Exception):
+    """Googleの許可がない・切れているため、カレンダーに接続できないときの例外。"""
+
+
 def load_credentials(
     credentials_path: Path = CREDENTIALS_PATH,
     token_path: Path = TOKEN_PATH,
+    interactive: bool = True,
 ) -> Credentials:
     """Googleの許可（認証情報）を用意する。
 
     - token.json があり有効なら、そのまま使う（ブラウザは開かない）
     - 期限切れなら自動で更新し、token.json を保存し直す
-    - token.json がなければブラウザを開いて許可をもらい、token.json を作る
+    - token.json がない、または許可が切れて更新できないときは、ブラウザを開いて許可をもらう。
+      ただし interactive=False（毎日の自動実行）のときはブラウザを開かず AuthError を送出する
     """
     creds = None
     if token_path.exists():
@@ -38,10 +45,19 @@ def load_credentials(
     if creds and creds.valid:
         return creds
 
+    refreshed = False
     if creds and creds.expired and creds.refresh_token:
-        # 許可そのものが取り消されている・期限切れのときは RefreshError が出る
-        creds.refresh(Request())
-    else:
+        try:
+            creds.refresh(Request())
+            refreshed = True
+        except RefreshError:
+            # 許可そのものが取り消されている・期限切れ
+            if not interactive:
+                raise AuthError("Googleの許可が切れています") from None
+
+    if not refreshed:
+        if not interactive:
+            raise AuthError(f"{token_path.name} がないか、使えない状態です")
         if not credentials_path.exists():
             raise FileNotFoundError(
                 f"{credentials_path.name} がありません。READMEの「Googleカレンダーの準備をする」を見て用意してください"
@@ -53,9 +69,10 @@ def load_credentials(
     return creds
 
 
-def connect(credentials_path: Path = CREDENTIALS_PATH, token_path: Path = TOKEN_PATH):
+def connect(credentials_path: Path = CREDENTIALS_PATH, token_path: Path = TOKEN_PATH,
+            interactive: bool = True):
     """Google Calendar API を操作するためのオブジェクトを返す。"""
-    creds = load_credentials(credentials_path, token_path)
+    creds = load_credentials(credentials_path, token_path, interactive)
     return build("calendar", "v3", credentials=creds)
 
 
@@ -185,3 +202,37 @@ def _reminder_overrides(event: dict) -> list[dict]:
 
 def _event_start(event: dict) -> datetime:
     return datetime.fromisoformat(event["start"]["dateTime"])
+
+
+# ---- 失敗の予定 ----
+
+FAILURE_PROPERTY = "webclassFailure"
+FAILURE_TITLE = "⚠課題の取得に失敗"
+
+
+def add_failure_event(service, calendar_id: str, now: datetime, reason: str) -> bool:
+    """当日の終日の予定「⚠課題の取得に失敗」を入れる。1日1件まで。
+
+    新しく入れたら True、その日の分がすでにあれば何もせず False を返す。
+    """
+    today = now.date().isoformat()
+    existing = service.events().list(
+        calendarId=calendar_id, privateExtendedProperty=f"{FAILURE_PROPERTY}={today}"
+    ).execute()
+    if existing.get("items"):
+        return False
+
+    body = {
+        "summary": FAILURE_TITLE,
+        "description": (
+            f"理由：{reason}\n"
+            f"時刻：{now:{DISPLAY_FORMAT}}\n"
+            "詳しくは logs/main.log を見てください。この日の課題はカレンダーに反映されていません。"
+        ),
+        "start": {"date": today},
+        "end": {"date": (now.date() + timedelta(days=1)).isoformat()},
+        "reminders": {"useDefault": False, "overrides": []},
+        "extendedProperties": {"private": {FAILURE_PROPERTY: today}},
+    }
+    service.events().insert(calendarId=calendar_id, body=body).execute()
+    return True

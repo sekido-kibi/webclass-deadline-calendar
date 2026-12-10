@@ -64,6 +64,31 @@ class LoadCredentialsTest(unittest.TestCase):
         self.flow_class.from_client_secrets_file.assert_not_called()
         self.assertEqual(self.token_path.read_text(encoding="utf-8"), '{"token": "dummy"}')
 
+    def test_自動実行ではtoken_jsonがなければブラウザを開かず認証切れにする(self):
+        self.credentials_path.write_text("{}", encoding="utf-8")
+        with self.assertRaises(calendar_sync.AuthError):
+            calendar_sync.load_credentials(self.credentials_path, self.token_path, interactive=False)
+        self.flow_class.from_client_secrets_file.assert_not_called()
+
+    def test_自動実行では許可が切れて更新できなければ認証切れにする(self):
+        self.token_path.write_text("{}", encoding="utf-8")
+        creds = fake_credentials(valid=False, expired=True)
+        creds.refresh.side_effect = calendar_sync.RefreshError("invalid_grant")
+        with mock.patch.object(calendar_sync.Credentials, "from_authorized_user_file", return_value=creds):
+            with self.assertRaises(calendar_sync.AuthError):
+                calendar_sync.load_credentials(self.credentials_path, self.token_path, interactive=False)
+        self.flow_class.from_client_secrets_file.assert_not_called()
+
+    def test_手動実行では許可が切れていたらブラウザで許可し直す(self):
+        self.credentials_path.write_text("{}", encoding="utf-8")
+        self.token_path.write_text("{}", encoding="utf-8")
+        creds = fake_credentials(valid=False, expired=True)
+        creds.refresh.side_effect = calendar_sync.RefreshError("invalid_grant")
+        new_creds = fake_credentials(valid=True)
+        self.flow_class.from_client_secrets_file.return_value.run_local_server.return_value = new_creds
+        with mock.patch.object(calendar_sync.Credentials, "from_authorized_user_file", return_value=creds):
+            self.assertIs(self.load(), new_creds)
+
     def test_credentials_jsonもtoken_jsonもなければ分かるエラーを出す(self):
         with self.assertRaises(FileNotFoundError) as cm:
             self.load()
@@ -104,9 +129,14 @@ class FakeCalendar:
     def events(self):
         return self
 
-    def list(self, calendarId, showDeleted=False, maxResults=None, pageToken=None):
+    def list(self, calendarId, showDeleted=False, maxResults=None, pageToken=None,
+             privateExtendedProperty=None):
         def run():
             items = [e for e in self.events_by_id.values() if showDeleted or e["status"] != "cancelled"]
+            if privateExtendedProperty:
+                name, value = privateExtendedProperty.split("=", 1)
+                items = [e for e in items
+                         if e.get("extendedProperties", {}).get("private", {}).get(name) == value]
             return {"items": [dict(e) for e in items]}
         return _Request(run)
 
@@ -257,6 +287,38 @@ class SyncTest(unittest.TestCase):
         self.only_event()["start"] = {"dateTime": "2026-12-15T14:59:00Z", "timeZone": "Asia/Tokyo"}
         result = self.sync([make_assignment()])
         self.assertEqual(result.unchanged, 1)
+
+
+
+class FailureEventTest(unittest.TestCase):
+    def setUp(self):
+        self.cal = FakeCalendar()
+
+    def test_当日の終日の予定として失敗の予定が入る(self):
+        added = calendar_sync.add_failure_event(self.cal, "cal-id", NOW, "ログインに失敗しました")
+        self.assertTrue(added)
+        event = self.cal.active()[0]
+        self.assertEqual(event["summary"], "⚠課題の取得に失敗")
+        self.assertEqual(event["start"], {"date": "2026-12-10"})
+        self.assertEqual(event["end"], {"date": "2026-12-11"})
+        self.assertIn("理由：ログインに失敗しました", event["description"])
+
+    def test_同じ日に2回失敗しても失敗の予定は1件のまま(self):
+        calendar_sync.add_failure_event(self.cal, "cal-id", NOW, "1回目")
+        added = calendar_sync.add_failure_event(self.cal, "cal-id", NOW + timedelta(hours=3), "2回目")
+        self.assertFalse(added)
+        self.assertEqual(len(self.cal.active()), 1)
+
+    def test_次の日に失敗したら新しく入る(self):
+        calendar_sync.add_failure_event(self.cal, "cal-id", NOW, "1回目")
+        calendar_sync.add_failure_event(self.cal, "cal-id", NOW + timedelta(days=1), "2回目")
+        self.assertEqual(len(self.cal.active()), 2)
+
+    def test_失敗の予定は課題の同期に影響しない(self):
+        calendar_sync.add_failure_event(self.cal, "cal-id", NOW, "1回目")
+        result = calendar_sync.sync(self.cal, "cal-id", [make_assignment()], NOW)
+        self.assertEqual(result.created, 1)
+        self.assertEqual(len(self.cal.active()), 2)
 
 
 if __name__ == "__main__":
