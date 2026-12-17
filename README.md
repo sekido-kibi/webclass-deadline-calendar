@@ -14,9 +14,23 @@
 
 ### 1. 仮想環境を作る
 
+```powershell
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+```
+
+行の先頭に `(venv)` と出れば有効です。「スクリプトの実行が無効」と出たら、`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` を1回実行してから、もう一度有効にします。
+
 ### 2. パッケージを入れる
 
+```powershell
+python -m pip install -r requirements.txt
+python -m playwright install chromium
+```
+
 ### 3. `.env` を作る
+
+`.env.example` をコピーして `.env` を作り、ポータルのログインIDとパスワードを書きます（`GOOGLE_CALENDAR_ID` は手順4で書きます）。`.env` はGitHubに上げません。
 
 ### 4. Googleカレンダーの準備をする
 
@@ -48,6 +62,39 @@ python setup_calendar.py
 `token.json` を消してから `python setup_calendar.py` を実行し、もう一度許可する。
 
 ### 5. タスクスケジューラに登録する
+
+プロジェクトのフォルダで、次を実行します（何度実行しても、上書きで登録し直せます）。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\register_task.ps1
+```
+
+途中でWindowsアカウントのパスワードを聞かれます（**PINでは不可**。パスワードがない場合は、設定 →「アカウント」→「サインイン オプション」→「パスワード」で追加しておく）。次の2つのタスクが登録されます。
+
+| タスク名 | いつ | 何をするか |
+| --- | --- | --- |
+| `WebClassCalendar-DailySync` | 毎日 0:00 | `main.py` を実行する。ログオンしていなくても実行／0時に電源が切れていたら次の起動時に実行／スリープ中なら起こす／バッテリー駆動中でも実行／30分で停止 |
+| `WebClassCalendar-PendingNotice` | ログオン時 | 前回までに表示できなかった通知（`logs/pending_notices.txt`）を表示する |
+
+#### 登録できたかの確かめ方
+
+```powershell
+Get-ScheduledTask -TaskName "WebClassCalendar-*" | Get-ScheduledTaskInfo | Format-List TaskName, LastRunTime, LastTaskResult, NextRunTime
+```
+
+`NextRunTime` が次の0時になっていれば登録できています。`LastTaskResult` が `0` なら前回の実行は成功、`1` なら失敗（`logs/main.log` を見る）です。タスクスケジューラの画面（スタートメニューで「タスク スケジューラ」と検索）の「タスク スケジューラ ライブラリ」でも確かめられます。
+
+#### 今すぐ実行する・削除する
+
+```powershell
+Start-ScheduledTask -TaskName "WebClassCalendar-DailySync"   # 今すぐ実行する（大学のサイトにアクセスするので注意）
+Unregister-ScheduledTask -TaskName "WebClassCalendar-DailySync" -Confirm:$false      # 削除する
+Unregister-ScheduledTask -TaskName "WebClassCalendar-PendingNotice" -Confirm:$false  # 削除する
+```
+
+Windowsのパスワードを変えたときは、`register_task.ps1` をもう一度実行して登録し直します（古いパスワードのままだと実行されません）。
+
+注意：スリープからの起動は、電源オプションの「スリープ解除タイマーの許可」が無効だと働きません。
 
 ## 実行する
 
