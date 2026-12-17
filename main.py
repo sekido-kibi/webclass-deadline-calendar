@@ -27,7 +27,14 @@ AUTH_NOTICE = "Googleの許可が切れていて、カレンダーに書けま�
 
 
 class FetchError(Exception):
-    """課題の取得・取り出しに失敗したときの例外（失敗の予定を入れる対象）。"""
+    """課題の取得・取り出しに失敗したときの例外（失敗の予定を入れる対象）。
+
+    screenshot には、失敗したときの画面を保存したパスが入る（撮れなかったときは None）。
+    """
+
+    def __init__(self, message: str, screenshot: Path | None = None):
+        super().__init__(message)
+        self.screenshot = screenshot
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
         except FetchError as e:
             # 思わぬエラーのときは、原因を調べられるようエラーの詳細も残す（パスワードは伏せられる）
             logger.error(f"失敗（課題の取得）：{e}", exc_info=e.__cause__)
+            if e.screenshot:
+                logger.error(f"失敗したときの画面のスクリーンショット：{_relative(e.screenshot)}")
             _record_failure(service, calendar_id, now, str(e), logger)
             return 1
 
@@ -98,10 +107,19 @@ def _get_csv(args, login_id: str | None, password: str | None) -> Path:
     try:
         return download_csv(login_id, password, headless=not args.show)
     except LoginError as e:
-        raise FetchError(str(e)) from None
+        raise FetchError(str(e), getattr(e, "screenshot", None)) from None
     except Exception as e:
-        # 画面の構造が変わった・ポータルが止まっている、など
-        raise FetchError(f"CSVの取得中にエラーが出ました（{type(e).__name__}）") from e
+        # 画面の構造が変わった・ポータルが止まっている・ポップアップが重なっている、など
+        raise FetchError(f"CSVの取得中にエラーが出ました（{type(e).__name__}）",
+                         getattr(e, "screenshot", None)) from e
+
+
+def _relative(path: Path) -> str:
+    """ログに書きやすいよう、プロジェクトのフォルダからの相対パスにする。"""
+    try:
+        return Path(path).resolve().relative_to(Path(__file__).parent.resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _read(csv_path: Path):

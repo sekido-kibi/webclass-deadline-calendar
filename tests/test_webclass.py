@@ -1,0 +1,146 @@
+"""webclass.py のポップアップ対応とスクリーンショットのテスト。
+
+大学のサイトにはアクセスせず、Playwright で手元のダミー画面（HTML）を開いて確かめる。
+実行：python -m unittest discover tests
+"""
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
+
+from webclass import dismiss_popups, save_screenshot, webclass_link
+
+# ポータルのトップを真似た画面。「外部サービス」を押すとタイトルが変わる
+PORTAL = """
+<html><head><title>portal</title></head><body>
+  <button onclick="document.title='clicked'">外部サービス</button>
+  <!-- 隠れているポップアップの部品は押さないこと -->
+  <div style="display:none"><button>閉じる</button></div>
+  {popup}
+</body></html>
+"""
+# 画面全体に重なって、後ろのボタンを押せなくするお知らせのポップアップ
+POPUP = """
+<div id="popup" style="position:fixed; inset:0; background:rgba(0,0,0,.5)">
+  <p>メンテナンスは終了しました</p>
+  <button onclick="document.getElementById('popup').remove()">{label}</button>
+</div>
+"""
+# 少し遅れてから出てくるポップアップ
+LATE_POPUP = """
+<script>
+  setTimeout(() => document.body.insertAdjacentHTML('beforeend', `{popup}`), 500);
+</script>
+"""
+
+
+class WebclassBrowserTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def setUp(self):
+        self.context = self.browser.new_context()
+        self.addCleanup(self.context.close)
+        self.page = self.context.new_page()
+
+    def open(self, popup: str = "") -> None:
+        self.page.set_content(PORTAL.format(popup=popup))
+
+    def click_external_service(self, timeout: int = 2_000) -> None:
+        self.page.get_by_role("button", name="外部サービス").click(timeout=timeout)
+
+    # --- ポップアップ ---
+
+    def test_ポップアップが重なっているとボタンを押せない(self):
+        # ダミー画面が本当に「押せない」状況を再現できているかの確認
+        self.open(POPUP.format(label="閉じる"))
+        with self.assertRaises(PlaywrightTimeoutError):
+            self.click_external_service(timeout=1_000)
+
+    def test_ポップアップを閉じてからボタンを押せる(self):
+        for label in ["閉じる", "OK", "×"]:
+            with self.subTest(label=label):
+                self.open(POPUP.format(label=label))
+                self.assertEqual(dismiss_popups(self.page, wait_ms=1_000), 1)
+                self.click_external_service()
+                self.assertEqual(self.page.title(), "clicked")
+
+    def test_少し遅れて出るポップアップも閉じられる(self):
+        self.open(LATE_POPUP.format(popup=POPUP.format(label="閉じる").replace("\n", "")))
+        self.assertEqual(dismiss_popups(self.page, wait_ms=3_000), 1)
+        self.click_external_service()
+        self.assertEqual(self.page.title(), "clicked")
+
+    def test_ポップアップが2つ重なっていても両方閉じる(self):
+        two = POPUP.format(label="閉じる") + POPUP.format(label="OK").replace('id="popup"', 'id="popup2"').replace(
+            "getElementById('popup')", "getElementById('popup2')")
+        self.open(two)
+        self.assertEqual(dismiss_popups(self.page, wait_ms=1_000), 2)
+        self.click_external_service()
+        self.assertEqual(self.page.title(), "clicked")
+
+    def test_ポップアップがないときは何もせずに進む(self):
+        self.open()
+        start = time.monotonic()
+        self.assertEqual(dismiss_popups(self.page, wait_ms=1_000), 0)
+        self.assertLess(time.monotonic() - start, 3)
+        self.click_external_service()
+        self.assertEqual(self.page.title(), "clicked")
+
+    # --- WebClass のリンク ---
+
+    def test_お知らせにWebClassという語があっても本物のリンクだけを押す(self):
+        self.page.set_content("""
+          <a href="#" onclick="document.title='webclass'; return false;">WebClass</a>
+          <a href="#">WebClass等のシステムメンテナンス終了のお知らせ</a>
+          <a href="#">WebClass等のシステムメンテナンス終了のお知らせ</a>
+        """)
+        self.assertEqual(webclass_link(self.page).count(), 1)
+        webclass_link(self.page).click(timeout=2_000)
+        self.assertEqual(self.page.title(), "webclass")
+
+    # --- スクリーンショット ---
+
+    def test_スクリーンショットは上書きされ1枚だけ残る(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "logs" / "failure.png"
+            self.open()
+            self.assertEqual(save_screenshot(self.context, path), path)
+            first = path.read_bytes()
+            self.open(POPUP.format(label="閉じる"))
+            self.assertEqual(save_screenshot(self.context, path), path)
+            self.assertTrue(path.read_bytes().startswith(b"\x89PNG"))
+            self.assertNotEqual(path.read_bytes(), first)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_別ウィンドウが開いていればそちらを撮る(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.open()
+            webclass = self.context.new_page()
+            webclass.set_content("<html><title>webclass</title><body>WebClass</body></html>")
+            path = Path(tmp) / "failure.png"
+            save_screenshot(self.context, path)
+            expected = Path(tmp) / "expected.png"
+            webclass.screenshot(path=expected)
+            self.assertEqual(path.read_bytes(), expected.read_bytes())
+
+    def test_撮れないときはNoneを返し例外を出さない(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context = self.browser.new_context()
+            context.close()
+            self.assertIsNone(save_screenshot(context, Path(tmp) / "failure.png"))
+
+
+if __name__ == "__main__":
+    unittest.main()

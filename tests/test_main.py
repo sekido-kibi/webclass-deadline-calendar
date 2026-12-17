@@ -59,6 +59,21 @@ class MainFailureTest(unittest.TestCase):
             self.assertEqual(main.main([]), 1)
         self.assertEqual(len(self.failure_events()), 1)
 
+    def test_失敗したときの画面の場所がログに書かれる(self):
+        error = TimeoutError("ポップアップが重なって押せない")
+        error.screenshot = Path(main.__file__).parent / "logs" / "failure.png"
+        with mock.patch.object(main, "download_csv", side_effect=error):
+            self.assertEqual(main.main([]), 1)
+        logged = [c.args[0] for c in main.setup_logging.return_value.error.call_args_list]
+        self.assertIn("失敗したときの画面のスクリーンショット：logs/failure.png", logged)
+        self.assertEqual(len(self.failure_events()), 1)
+
+    def test_画面を撮れなかったときはスクリーンショットの行を書かない(self):
+        with mock.patch.object(main, "download_csv", side_effect=TimeoutError("要素が見つからない")):
+            main.main([])
+        logged = [c.args[0] for c in main.setup_logging.return_value.error.call_args_list]
+        self.assertFalse([m for m in logged if "スクリーンショット" in m])
+
     def test_Googleの認証切れなら通知を出し大学のサイトにはアクセスしない(self):
         with mock.patch.object(main, "connect", side_effect=AuthError("token.json がない")), \
              mock.patch.object(main, "download_csv") as download:
