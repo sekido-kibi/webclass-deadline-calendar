@@ -1,9 +1,11 @@
 """大学ポータル経由でWebClassにログインし、ダッシュボードのCSVをダウンロードする。"""
 
 import re
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
-from playwright.sync_api import BrowserContext, Page
+from playwright.sync_api import BrowserContext, FrameLocator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
@@ -81,11 +83,41 @@ def _download(context: BrowserContext, login_id: str, password: str, output_path
     # 表を読み込み終わる前にCSVを押すと、教材が0件のCSVになるため、通信が落ち着くまで待つ
     webclass.wait_for_load_state("networkidle")
     dashboard = webclass.locator("#ip-iframe").content_frame
+
+    # 開いた直後は今年度・すべて表示だが（2026-12-22 に確認）、4月の年度の切り替わりや
+    # 初期値の変更で課題が漏れないよう、毎回指定する
+    select_year_and_show_all(dashboard, fiscal_year(date.today()),
+                             wait=lambda: webclass.wait_for_load_state("networkidle"))
+
     with webclass.expect_download() as download_info:
         dashboard.get_by_role("button", name="CSVダウンロード").click()
     download_info.value.save_as(output_path)
 
     webclass.get_by_role("link", name="ログアウト").click()
+
+
+def fiscal_year(day: date) -> int:
+    """day が属する年度を返す（4月〜翌3月を1年度とする）。
+
+    例：2027年3月31日 → 2026、2027年4月1日 → 2027
+    """
+    return day.year if day.month >= 4 else day.year - 1
+
+
+def select_year_and_show_all(dashboard: Page | FrameLocator, year: int,
+                             wait: Callable[[], None] = lambda: None) -> None:
+    """ダッシュボードで年度 year と「すべて表示」を選ぶ。
+
+    どちらも選ぶと表が読み込み直されるので、選ぶたびに wait() を呼んで待つ。
+    """
+    # 年度の欄は、ラベルの中に選択欄が入っているので、名前は「Academic yearALL2026 年度…」になる
+    dashboard.get_by_label(re.compile(r"^Academic year")).select_option(str(year))
+    wait()
+    # 「すべて表示」はラジオボタン（年度の欄の下）。ラベルの付き方は未確認なので、ラベルの文字でも探す
+    show_all = (dashboard.get_by_role("radio", name="すべて表示", exact=True)
+                .or_(dashboard.locator("label").get_by_text("すべて表示", exact=True)))
+    show_all.first.click()
+    wait()
 
 
 def webclass_link(page: Page):
