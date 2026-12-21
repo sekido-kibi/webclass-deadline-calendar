@@ -15,9 +15,11 @@ SCREENSHOT_PATH = Path(__file__).parent / "logs" / "failure.png"
 LOGIN_TIMEOUT_MS = 15_000
 # お知らせのポップアップが出るのをこの時間だけ待つ。出なければそのまま進む
 POPUP_WAIT_MS = 3_000
-# ポップアップを閉じるボタンの名前の候補。本物のポップアップの作りは未確認なので、
-# 失敗時のスクリーンショットを見て必要なら直す
-POPUP_CLOSE_NAMES = re.compile(r"^\s*(閉じる|OK|ＯＫ|×|✕|Close)\s*$", re.IGNORECASE)
+# 続けて出るポップアップを閉じる回数の上限（閉じても出続けるときに、終わらなくなるのを防ぐ）
+POPUP_MAX_COUNT = 20
+# ポップアップを閉じるボタンの名前の候補。ポータルのお知らせは「後で読む」と「既読にする」
+# （2026-12-20 に確認）。本人が読む前に既読にしないよう、「既読にする」は入れない
+POPUP_CLOSE_NAMES = re.compile(r"^\s*(後で読む|閉じる|OK|ＯＫ|×|✕|Close)\s*$", re.IGNORECASE)
 
 
 class LoginError(Exception):
@@ -95,29 +97,34 @@ def webclass_link(page: Page):
     return page.get_by_role("link", name="WebClass", exact=True)
 
 
-def dismiss_popups(page: Page, wait_ms: int = POPUP_WAIT_MS, max_count: int = 3) -> int:
-    """画面に見えている「閉じる」などのボタンを押して、ポップアップを閉じる。
+def dismiss_popups(page: Page, wait_ms: int = POPUP_WAIT_MS, max_count: int = POPUP_MAX_COUNT) -> int:
+    """画面に見えている「後で読む」「閉じる」などのボタンを押して、ポップアップを閉じる。
 
     wait_ms のあいだ待っても見つからなければ何もしない。閉じた数を返す。
     """
-    # get_by_role は、隠れている（表示されていない）要素を最初から除いて探す
-    closers = page.get_by_role("button", name=POPUP_CLOSE_NAMES)
+    # ポータルのお知らせは、ボタンがHTMLのどの要素で作られているか未確認なので、文字でも探す
+    news_closers = page.locator(".popup-news-modal").get_by_text("後で読む", exact=True)
+    closers = (page.get_by_role("button", name=POPUP_CLOSE_NAMES)
+               .or_(news_closers).filter(visible=True))
     closed = 0
-    for _ in range(max_count):
+    while closed < max_count:
         try:
             closers.first.wait_for(state="visible", timeout=wait_ms if closed == 0 else 1_000)
         except PlaywrightTimeoutError:
             break
         # ポップアップが重なっているときは、後から出たもの（HTMLの後ろのほう）が上にあることが多い。
         # 下に隠れたボタンは押せないので、後ろから順に試す
-        for i in reversed(range(closers.count())):
+        for closer in reversed(closers.element_handles()):
             try:
-                closers.nth(i).click(timeout=2_000)
+                closer.click(timeout=2_000)
+                # 消えるアニメーションの途中で次を探すと、同じボタンをもう一度押そうとして
+                # しまうので、押したボタンが見えなくなるまで待つ
+                closer.wait_for_element_state("hidden", timeout=3_000)
                 break
             except PlaywrightTimeoutError:
                 continue
         else:
-            break  # どれも押せなかった
+            break  # どれも閉じられなかった
         closed += 1
     return closed
 

@@ -37,6 +37,29 @@ LATE_POPUP = """
 </script>
 """
 
+# ポータルのお知らせを真似たポップアップ。閉じるとアニメーションのあとに消え、次のお知らせが出る。
+# {tag} はボタンの要素（本物がどの要素かは未確認なので、いくつかの形で試す）
+NEWS_POPUPS = """
+<style>.popup-news-modal {{ position:fixed; inset:0; background:#fff; transition:opacity .3s; }}</style>
+<script>
+  window.readCount = 0;
+  var rest = {count};
+  function showNews() {{
+    if (rest-- <= 0) return;
+    document.body.insertAdjacentHTML('beforeend', `<div class="popup-news-modal">
+      <h2>年末年始のメンテナンスについて</h2>
+      <{tag} onclick="closeNews(this)">後で読む</{tag}>
+      <{tag} onclick="window.readCount++; closeNews(this)">既読にする</{tag}></div>`);
+  }}
+  function closeNews(button) {{
+    const modal = button.closest('.popup-news-modal');
+    modal.style.opacity = 0;
+    setTimeout(() => {{ modal.remove(); showNews(); }}, 300);
+  }}
+  setTimeout(showNews, 300);
+</script>
+"""
+
 
 class WebclassBrowserTest(unittest.TestCase):
     @classmethod
@@ -89,6 +112,26 @@ class WebclassBrowserTest(unittest.TestCase):
         self.assertEqual(dismiss_popups(self.page, wait_ms=1_000), 2)
         self.click_external_service()
         self.assertEqual(self.page.title(), "clicked")
+
+    def test_お知らせは後で読むで閉じ既読にはしない(self):
+        for tag in ["button", "a", "span"]:
+            with self.subTest(tag=tag):
+                self.open(NEWS_POPUPS.format(count=1, tag=tag))
+                self.assertEqual(dismiss_popups(self.page), 1)
+                self.assertEqual(self.page.evaluate("window.readCount"), 0)
+                self.click_external_service()
+                self.assertEqual(self.page.title(), "clicked")
+
+    def test_お知らせが5つ続けて出てもすべて閉じる(self):
+        self.open(NEWS_POPUPS.format(count=5, tag="button"))
+        self.assertEqual(dismiss_popups(self.page), 5)
+        self.assertEqual(self.page.evaluate("window.readCount"), 0)
+        self.click_external_service()
+        self.assertEqual(self.page.title(), "clicked")
+
+    def test_閉じても出続けるときは上限で止まる(self):
+        self.open(NEWS_POPUPS.format(count=100, tag="button"))
+        self.assertEqual(dismiss_popups(self.page, max_count=3), 3)
 
     def test_ポップアップがないときは何もせずに進む(self):
         self.open()
